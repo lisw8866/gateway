@@ -1,6 +1,18 @@
-base:
-  nacos:
-    discovery:
-      server-addr: 127.0.0.1:8848
-    config:
-      server-addr: 127.0.0.1:8848
+spring:
+  config:
+    import: optional:nacos:127.0.0.1:8848
+  cloud:
+    nacos:
+      config:
+        server-addr: 127.0.0.1:8848
+        namespace: public
+        group: DEFAULT_GROUP
+        file-extension: yaml
+      #        refresh-enabled: true
+      discovery:
+        server-addr: ${spring.cloud.nacos.config.server-addr}
+        namespace: public
+        ephemeral: true  # 添加临时实例配置
+        metadata:
+          version: 1.0
+        register-enabled: true
