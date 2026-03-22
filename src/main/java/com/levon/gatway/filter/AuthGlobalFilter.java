@@ -1,45 +1,42 @@
 package com.levon.gatway.filter;
 
 import io.jsonwebtoken.Claims;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.cloud.gateway.filter.GatewayFilterChain;
-import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.server.reactive.ServerHttpRequest;
-import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.util.AntPathMatcher;
-import org.springframework.web.server.ServerWebExchange;
-import reactor.core.publisher.Mono;
+import org.springframework.web.filter.OncePerRequestFilter;
 
+import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
+import java.util.*;
 
 @Component
 @Slf4j
-public class AuthGlobalFilter implements GlobalFilter, Ordered {
+@Order(-100)
+public class AuthGlobalFilter extends OncePerRequestFilter {
 
     private final JwtProvider jwtProvider;
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
     private static final List<String> WHITELIST = List.of(
-            "/iam/auth/login",
-            "/iam/auth/login-temp",
-            "/iam/auth/register",
-            "/iam/auth/forgot-password",
-            "/iam/auth/reset-password",
-            "/iam/auth/captcha/send",
-            "/iam/auth/refresh-token",
-            "/iam/swagger-ui.html",
-            "/iam/swagger-ui/**",
-            "/iam/v3/api-docs/**",
-            "/iam/v3/api-docs.yaml",
-            "/iam/swagger-resources/**",
-            "/iam/webjars/**"
+            "/test",
+            "/auth/login",
+            "/auth/login-temp",
+            "/auth/register",
+            "/auth/forgot-password",
+            "/auth/reset-password",
+            "/auth/captcha/send",
+            "/auth/refresh-token"
     );
 
     public AuthGlobalFilter(JwtProvider jwtProvider) {
@@ -47,24 +44,27 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     }
 
     @Override
-    public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
-        ServerHttpRequest request = exchange.getRequest();
-        String path = request.getURI().getPath();
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+            throws ServletException, IOException {
+        String path = request.getRequestURI();
 
         // 白名单直接放行
         if (isWhitelisted(path)) {
-            return chain.filter(exchange);
+            filterChain.doFilter(request, response);
+            return;
         }
 
         // 禁止外部访问内部接口
         if (pathMatcher.match("/iam/internal/**", path)) {
-            return forbidden(exchange, "Access denied");
+            sendErrorResponse(response, 403, "Access denied");
+            return;
         }
 
         // 提取 Authorization header
-        String authHeader = request.getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
+        String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            return unauthorized(exchange, "Missing or invalid Authorization header");
+            sendErrorResponse(response, 401, "Missing or invalid Authorization header");
+            return;
         }
 
         String token = authHeader.substring(7);
@@ -75,92 +75,119 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             claims = jwtProvider.parseToken(token);
         } catch (Exception e) {
             log.warn("JWT validation failed: {}", e.getMessage());
-            return unauthorized(exchange, "Invalid or expired token");
+            sendErrorResponse(response, 401, "Invalid or expired token");
+            return;
         }
 
         String tokenType = claims.get("type", String.class);
         String userId = claims.getSubject();
 
         // 构建下游请求 Header
-        ServerHttpRequest mutatedRequest = request.mutate()
-                .headers(headers -> {
-                    // 清除外部传入的信任 Header（防伪造）
-                    headers.remove(HttpHeaders.AUTHORIZATION);
-                    headers.remove("X-User-Id");
-                    headers.remove("X-Tenant-Id");
-                    headers.remove("X-Username");
-                    headers.remove("X-Auth-Scope");
-                    headers.remove("X-User-Authorities");
-                    headers.remove("X-User-Permissions");
+        Map<String, String> extraHeaders = new LinkedHashMap<>();
+        extraHeaders.put("X-User-Id", userId);
 
-                    // 设置验证后的 Header
-                    headers.set("X-User-Id", userId);
+        if ("ACCESS".equals(tokenType)) {
+            Object tenantId = claims.get("tenantId");
+            if (tenantId != null) {
+                extraHeaders.put("X-Tenant-Id", tenantId.toString());
+            }
+            String username = claims.get("username", String.class);
+            if (username != null) {
+                extraHeaders.put("X-Username", username);
+            }
+            String scope = claims.get("scope", String.class);
+            if (scope != null) {
+                extraHeaders.put("X-Auth-Scope", scope);
+            }
+            @SuppressWarnings("unchecked")
+            List<String> authorities = claims.get("authorities", List.class);
+            if (authorities == null) {
+                authorities = claims.get("roles", List.class);
+            }
+            if (authorities != null && !authorities.isEmpty()) {
+                String encoded = URLEncoder.encode(String.join(",", authorities), StandardCharsets.UTF_8);
+                extraHeaders.put("X-User-Authorities", encoded);
+            }
+            @SuppressWarnings("unchecked")
+            List<String> permissions = claims.get("permissions", List.class);
+            if (permissions != null && !permissions.isEmpty()) {
+                String encodedPerms = URLEncoder.encode(String.join(",", permissions), StandardCharsets.UTF_8);
+                extraHeaders.put("X-User-Permissions", encodedPerms);
+            }
+        } else if ("TEMP".equals(tokenType)) {
+            extraHeaders.put("X-Auth-Scope", "TEMP");
+            extraHeaders.put("X-User-Authorities",
+                    URLEncoder.encode("ROLE_TEMP_USER", StandardCharsets.UTF_8));
+        } else {
+            log.warn("Unknown token type: {}", tokenType);
+        }
 
-                    if ("ACCESS".equals(tokenType)) {
-                        Object tenantId = claims.get("tenantId");
-                        if (tenantId != null) {
-                            headers.set("X-Tenant-Id", tenantId.toString());
-                        }
-                        String username = claims.get("username", String.class);
-                        if (username != null) {
-                            headers.set("X-Username", username);
-                        }
-                        String scope = claims.get("scope", String.class);
-                        if (scope != null) {
-                            headers.set("X-Auth-Scope", scope);
-                        }
-                        @SuppressWarnings("unchecked")
-                        List<String> authorities = claims.get("authorities", List.class);
-                        // 兼容旧 token（authorities 为空时回退到 roles）
-                        if (authorities == null) {
-                            authorities = claims.get("roles", List.class);
-                        }
-                        if (authorities != null && !authorities.isEmpty()) {
-                            String encoded = URLEncoder.encode(String.join(",", authorities), StandardCharsets.UTF_8);
-                            headers.set("X-User-Authorities", encoded);
-                        }
-                        @SuppressWarnings("unchecked")
-                        List<String> permissions = claims.get("permissions", List.class);
-                        if (permissions != null && !permissions.isEmpty()) {
-                            String encodedPerms = URLEncoder.encode(String.join(",", permissions), StandardCharsets.UTF_8);
-                            headers.set("X-User-Permissions", encodedPerms);
-                        }
-                    } else if ("TEMP".equals(tokenType)) {
-                        headers.set("X-Auth-Scope", "TEMP");
-                        headers.set("X-User-Authorities",
-                                URLEncoder.encode("ROLE_TEMP_USER", StandardCharsets.UTF_8));
-                    } else {
-                        log.warn("Unknown token type: {}", tokenType);
-                    }
-                })
-                .build();
-
-        return chain.filter(exchange.mutate().request(mutatedRequest).build());
+        // 用 wrapper 覆盖/添加 header，同时移除外部传入的信任 header
+        filterChain.doFilter(new HeaderOverrideRequestWrapper(request, extraHeaders), response);
     }
 
     private boolean isWhitelisted(String path) {
         return WHITELIST.stream().anyMatch(pattern -> pathMatcher.match(pattern, path));
     }
 
-    private Mono<Void> unauthorized(ServerWebExchange exchange, String message) {
-        return errorResponse(exchange, HttpStatus.UNAUTHORIZED, 401, message);
+    private void sendErrorResponse(HttpServletResponse response, int status, String message) throws IOException {
+        response.setStatus(status);
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        String body = "{\"code\":" + status + ",\"message\":\"" + message + "\"}";
+        response.getWriter().write(body);
     }
 
-    private Mono<Void> forbidden(ServerWebExchange exchange, String message) {
-        return errorResponse(exchange, HttpStatus.FORBIDDEN, 403, message);
-    }
+    /**
+     * 包装请求：移除外部传入的信任 Header，替换为网关验证后的值。
+     */
+    private static class HeaderOverrideRequestWrapper extends HttpServletRequestWrapper {
 
-    private Mono<Void> errorResponse(ServerWebExchange exchange, HttpStatus status, int code, String message) {
-        ServerHttpResponse response = exchange.getResponse();
-        response.setStatusCode(status);
-        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
-        String body = "{\"code\":" + code + ",\"message\":\"" + message + "\"}";
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        return response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)));
-    }
+        private static final Set<String> TRUSTED_HEADERS = Set.of(
+                "x-user-id", "x-tenant-id", "x-username",
+                "x-auth-scope", "x-user-authorities", "x-user-permissions"
+        );
 
-    @Override
-    public int getOrder() {
-        return -100;
+        private final Map<String, String> extraHeaders;
+
+        HeaderOverrideRequestWrapper(HttpServletRequest request, Map<String, String> extraHeaders) {
+            super(request);
+            this.extraHeaders = extraHeaders;
+        }
+
+        @Override
+        public String getHeader(String name) {
+            // 如果是受信 header，优先返回网关设置的值，否则返回 null（相当于移除）
+            if (TRUSTED_HEADERS.contains(name.toLowerCase())) {
+                return extraHeaders.get(name);
+            }
+            return super.getHeader(name);
+        }
+
+        @Override
+        public Enumeration<String> getHeaders(String name) {
+            if (TRUSTED_HEADERS.contains(name.toLowerCase())) {
+                String value = extraHeaders.get(name);
+                if (value != null) {
+                    return Collections.enumeration(List.of(value));
+                }
+                return Collections.emptyEnumeration();
+            }
+            return super.getHeaders(name);
+        }
+
+        @Override
+        public Enumeration<String> getHeaderNames() {
+            Set<String> names = new LinkedHashSet<>();
+            Enumeration<String> original = super.getHeaderNames();
+            while (original.hasMoreElements()) {
+                String name = original.nextElement();
+                if (!TRUSTED_HEADERS.contains(name.toLowerCase())) {
+                    names.add(name);
+                }
+            }
+            names.addAll(extraHeaders.keySet());
+            return Collections.enumeration(names);
+        }
     }
 }

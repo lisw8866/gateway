@@ -2,26 +2,32 @@ server:
   port: 8080
 
 spring:
-  application:
-    name: gateway-service
-  profiles:
-    active: '@spring.profiles.active@'
   cloud:
     gateway:
-      discovery:
-        locator:
-          enabled: true
-          lower-case-service-id: true
-      routes:
-        - id: authorized
-          uri: lb://authorized
-          predicates:
-            - Path=/iam/**
-          filters:
-            - StripPrefix=1
+      mvc:
+        routes:
+          - id: authorized
+            uri: lb://authorized
+            predicates:
+              - Path=/iam/**
+            filters:
+              - StripPrefix=1
+
+
+
     openfeign:
       client:
         config:
           default:
             connect-timeout: 5000
             read-timeout: 10000
+      httpclient:
+        enabled: true
+        max-connections: 200
+        max-connections-per-route: 50
+
+logging:
+  level:
+    com.alibaba.nacos: WARN
+    org.springframework.cloud.loadbalancer: WARN
+    org.springframework.cloud.openfeign: WARN
