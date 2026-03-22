@@ -13,15 +13,9 @@ spring:
           enabled: true
           lower-case-service-id: true
       routes:
-        - id: rbac
-          uri: lb://rbac
+        - id: authorized
+          uri: lb://authorized
           predicates:
-            - Path=/auth/**
-          filters:
-            - StripPrefix=1
-        - id: sentinel-ops
-          uri: lb://sentinel-ops
-          predicates:
-            - Path=/ops/**
+            - Path=/iam/**
           filters:
             - StripPrefix=1
