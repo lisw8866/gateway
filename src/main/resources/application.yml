@@ -1,5 +1,5 @@
 server:
-  port: 8089
+  port: 8080
 
 spring:
   application:
@@ -19,3 +19,9 @@ spring:
             - Path=/iam/**
           filters:
             - StripPrefix=1
+    openfeign:
+      client:
+        config:
+          default:
+            connect-timeout: 5000
+            read-timeout: 10000

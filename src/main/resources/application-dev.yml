@@ -1,18 +1,25 @@
 spring:
   config:
-    import: optional:nacos:127.0.0.1:8848
+    import: optional:nacos:127.0.0.1:18848
   cloud:
     nacos:
       config:
-        server-addr: 127.0.0.1:8848
+        server-addr: 127.0.0.1:18848
         namespace: public
         group: DEFAULT_GROUP
         file-extension: yaml
-      #        refresh-enabled: true
+        username:
+        password:
       discovery:
         server-addr: ${spring.cloud.nacos.config.server-addr}
         namespace: public
-        ephemeral: true  # 添加临时实例配置
+        ephemeral: true
         metadata:
           version: 1.0
         register-enabled: true
+    openfeign:
+      client:
+        config:
+          default:
+            connect-timeout: 5000
+            read-timeout: 10000
